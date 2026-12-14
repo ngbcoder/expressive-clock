@@ -223,6 +223,19 @@ data class Stopwatch(
             accumulated
         }
 
+    internal fun toggled(now: Long, expectedRunning: Boolean?): Stopwatch? {
+        if (expectedRunning != null && running != expectedRunning) return null
+        return if (running) copy(running = false, accumulated = elapsed(now))
+        else copy(running = true, startedAtElapsed = now)
+    }
+
+    internal fun withLap(now: Long): Stopwatch? {
+        if (!running) return null
+        val total = elapsed(now)
+        val previous = laps.firstOrNull()?.total ?: Duration.ZERO
+        return copy(laps = listOf(Lap(laps.size + 1, total.minus(previous), total)) + laps)
+    }
+
     val fastest: Int? get() = laps.minByOrNull { it.split }?.index?.takeIf { laps.size > 1 }
     val slowest: Int? get() = laps.maxByOrNull { it.split }?.index?.takeIf { laps.size > 1 }
 }

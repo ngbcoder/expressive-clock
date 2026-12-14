@@ -489,7 +489,8 @@ fun ClockApp(startTab: String? = null, startRequestId: Long = 0L, vm: ClockViewM
                         StopwatchScreen(
                             stopwatch = sw,
                             nowElapsedMillis = now,
-                            onToggle = { vm.toggleStopwatch() },
+                            onToggle = { vm.toggleStopwatch(sw.running) },
+                            onStart = { vm.toggleStopwatch(expectedRunning = false) },
                             onLap = { vm.lap() },
                             onReset = { vm.resetStopwatch() },
                             contentPadding = edgeToEdge,
@@ -498,7 +499,10 @@ fun ClockApp(startTab: String? = null, startRequestId: Long = 0L, vm: ClockViewM
                 }
             }
 
-            val pageGesturesEnabled = !showSettings && !showAddCitySheet && !showNewAlarmPicker && editing == null &&
+            // Scrollable takes the first down during an active scroll to catch a fling.
+            // A dock-driven arrival at Stopwatch must let that down reach its controls.
+            val arrivingAtStopwatch = pagerNavigationTarget == Tab.STOPWATCH.ordinal
+            val pageGesturesEnabled = !arrivingAtStopwatch && !showSettings && !showAddCitySheet && !showNewAlarmPicker && editing == null &&
                 alarmSelectionCount == 0 && worldPresentation.deletionSelection.value.isEmpty()
             // The shared clock is a sibling of the pager. Route unconsumed horizontal
             // drags through the same state so its new tap target cannot block page swipes.

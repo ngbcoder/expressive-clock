@@ -100,6 +100,7 @@ fun StopwatchScreen(
     stopwatch: Stopwatch,
     nowElapsedMillis: Long,
     onToggle: () -> Unit,
+    onStart: () -> Unit,
     onLap: () -> Unit,
     onReset: () -> Unit,
     contentPadding: PaddingValues,
@@ -245,6 +246,7 @@ fun StopwatchScreen(
                     idle = !stopwatch.running && elapsed.isZero,
                     running = stopwatch.running,
                     onToggle = onToggle,
+                    onStart = onStart,
                     onLap = onLap,
                     onReset = handleReset,
                 )
@@ -647,6 +649,7 @@ private fun StopwatchControls(
     idle: Boolean,
     running: Boolean,
     onToggle: () -> Unit,
+    onStart: () -> Unit,
     onLap: () -> Unit,
     onReset: () -> Unit,
 ) {
@@ -756,7 +759,7 @@ private fun StopwatchControls(
                     WidePill(
                         text = "Start",
                         icon = Icons.Rounded.PlayArrow,
-                        onClick = onToggle,
+                        onClick = onStart,
                         container = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.58f),
                         content = MaterialTheme.colorScheme.onPrimaryContainer,
                         height = ROW_HEIGHT,
@@ -798,7 +801,7 @@ private fun StopwatchControls(
         }
 
         layout(full, h) {
-            single?.place(x, 0)
+            single?.place(x, 0, zIndex = if (idle) 1f else 0f)
             trio?.place(0, 0)
         }
     }

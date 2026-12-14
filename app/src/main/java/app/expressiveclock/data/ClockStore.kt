@@ -69,14 +69,21 @@ class ClockStore(private val context: Context) {
         p[KEY_CITIES]?.let(::parseCities) ?: SEED_CITIES
     }
     val timer: Flow<ClockTimer?> = preferences.map { p -> p[KEY_TIMER]?.let(::parseTimer) }
-    val stopwatch: Flow<Stopwatch> = preferences.map { p ->
-        p[KEY_STOPWATCH]?.let(::parseStopwatch) ?: Stopwatch()
+    val stopwatch: Flow<Stopwatch> = preferences.map { it.toStopwatch() }
+
+    internal suspend fun startupState(): Pair<ClockSettings, Stopwatch> {
+        val snapshot = preferences.first()
+        return snapshot.toSettings() to snapshot.toStopwatch()
     }
+
+    private fun Preferences.toStopwatch(): Stopwatch =
+        this[KEY_STOPWATCH]?.let(::parseStopwatch) ?: Stopwatch()
 
     /** A one-shot read, for the receivers and services that have no scope to collect in. */
     suspend fun settingsNow(): ClockSettings = settings.first()
     suspend fun alarmsNow(): List<Alarm> = alarms.first()
     suspend fun timerNow(): ClockTimer? = timer.first()
+    internal suspend fun stopwatchNow(): Stopwatch = stopwatch.first()
 
     suspend fun putAlarms(list: List<Alarm>) {
         context.unlockedPrefs().edit { it[KEY_ALARMS] = encodeAlarms(list) }

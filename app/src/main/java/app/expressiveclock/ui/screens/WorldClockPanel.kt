@@ -372,11 +372,6 @@ internal fun SavedLocationGrid(
             state = state,
             modifier = Modifier.fillMaxWidth().weight(1f)
                 .wrapContentWidth(unbounded = true).requiredWidth(drawingWidth)
-                .progressiveFalloffs(
-                    startBand = 32.dp,
-                    endBand = bottomBand,
-                    enabled = { edgeStrength > 0f && (state.canScrollBackward || state.canScrollForward) },
-                )
                 .drawBehind {
                     val anchor = state.layoutInfo.visibleItemsInfo.firstOrNull()
                     if (anchor != null) {
@@ -392,17 +387,29 @@ internal fun SavedLocationGrid(
                                 // coordinates include it, especially for vertically centred lists.
                                 val y = state.layoutInfo.beforeContentPadding + anchor.offset.y +
                                     (glow.index / columns - anchor.index / columns) * stride + cardHeight.toPx() * .88f
-                                val centre = Offset(x, y)
                                 val radius = w * .68f
+                                val verticalRadius = radius * .55f
+                                // Once the centre scrolls offscreen, taper the halo over its
+                                // remaining radius so it can cross the viewport edge without popping.
+                                val outside = maxOf(-y, y - size.height, 0f)
+                                val visibility = (1f - outside / verticalRadius).coerceIn(0f, 1f)
+                                if (visibility == 0f) return@forEach
+                                val centre = Offset(x, y)
                                 val brush = Brush.radialGradient(listOf(glowAccent.copy(alpha = if (glowDark) .045f else .15f),
                                     Color.Transparent), centre, radius)
                                 withTransform({ scale(1f, .55f, centre) }) {
-                                    drawCircle(brush, radius, centre, alpha = alpha)
+                                    drawCircle(brush, radius, centre, alpha = alpha * visibility)
                                 }
                             }
                         }
                     }
-                },
+                }
+                .progressiveFalloffs(
+                    preserveBackdrop = true,
+                    startBand = 32.dp,
+                    endBand = bottomBand,
+                    enabled = { edgeStrength > 0f && (state.canScrollBackward || state.canScrollForward) },
+                ),
             contentPadding = PaddingValues(start = 8.dp + glowGutter, end = 8.dp + glowGutter,
                 top = verticalGutter,
                 bottom = verticalGutter + if (displayedCities.isEmpty()) 0.dp else bottomClearance),

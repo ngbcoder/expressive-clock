@@ -12,8 +12,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RenderEffect
@@ -64,6 +68,7 @@ internal fun Modifier.progressiveFalloffs(
     radius: Dp = 14.dp,
     vertical: Boolean = true,
     softenBoundary: Boolean = true,
+    preserveBackdrop: Boolean = false,
     startStrength: () -> Float = { 1f },
     endStrength: () -> Float = { 1f },
     enabled: () -> Boolean = { true },
@@ -74,12 +79,13 @@ internal fun Modifier.progressiveFalloffs(
     val sharp = rememberGraphicsLayer()
     val startLayer = if (startBand > 0.dp) rememberGraphicsLayer() else null
     val endLayer = if (endBand > 0.dp) rememberGraphicsLayer() else null
-    val startBlur = remember(startLayer, kernel, vertical, softenBoundary) {
-        startLayer?.let { ProgressiveBlurBand(it, kernel, vertical, leading = true, softenBoundary = softenBoundary) }
+    val startBlur = remember(startLayer, kernel, vertical, softenBoundary, preserveBackdrop) {
+        startLayer?.let { ProgressiveBlurBand(it, kernel, vertical, leading = true, softenBoundary = softenBoundary, preserveBackdrop = preserveBackdrop) }
     }
-    val endBlur = remember(endLayer, kernel, vertical, softenBoundary) {
-        endLayer?.let { ProgressiveBlurBand(it, kernel, vertical, leading = false, softenBoundary = softenBoundary) }
+    val endBlur = remember(endLayer, kernel, vertical, softenBoundary, preserveBackdrop) {
+        endLayer?.let { ProgressiveBlurBand(it, kernel, vertical, leading = false, softenBoundary = softenBoundary, preserveBackdrop = preserveBackdrop) }
     }
+    val paint = remember { Paint() }
     return drawWithContent {
         if (!enabled()) {
             drawContent()
@@ -98,6 +104,10 @@ internal fun Modifier.progressiveFalloffs(
         val hardware = drawContext.canvas.nativeCanvas.isHardwareAccelerated
         val useShader = hardware && (first > .001f && startBlur?.supported == true ||
             last > .001f && endBlur?.supported == true)
+        // Isolate the list so the edge mask only removes list pixels and reveals the
+        // continuous lighting already painted by the parent.
+        val canvas = drawContext.canvas
+        if (preserveBackdrop) canvas.saveLayer(Rect(Offset.Zero, size), paint)
         if (useShader) {
             sharp.record { this@drawWithContent.drawContent() }
             drawLayer(sharp)
@@ -106,6 +116,7 @@ internal fun Modifier.progressiveFalloffs(
         }
         if (first > .001f) startBlur?.let { with(it) { drawBand(sharp, background, 0f, start, first, hardware) } }
         if (last > .001f) endBlur?.let { with(it) { drawBand(sharp, background, length - end, end, last, hardware) } }
+        if (preserveBackdrop) canvas.restore()
     }
 }
 
@@ -115,8 +126,9 @@ private class ProgressiveBlurBand(
     private val vertical: Boolean,
     private val leading: Boolean,
     private val softenBoundary: Boolean,
+    private val preserveBackdrop: Boolean,
 ) {
-    private val shader = if (Build.VERSION.SDK_INT >= 33) runCatching { VariableGaussian(vertical, leading) }
+    private val shader = if (Build.VERSION.SDK_INT >= 33) runCatching { VariableGaussian(vertical, leading, preserveBackdrop) }
         .onFailure { Log.w("ProgressiveBlur", "Using edge fade fallback", it) }.getOrNull() else null
     val supported get() = shader != null
 
@@ -134,6 +146,7 @@ private class ProgressiveBlurBand(
                 brush,
                 topLeft = if (vertical) Offset(0f, start) else Offset(start, 0f),
                 size = if (vertical) Size(size.width, band) else Size(band, size.height),
+                blendMode = if (preserveBackdrop) BlendMode.DstOut else BlendMode.SrcOver,
             )
             return
         }
@@ -155,11 +168,21 @@ private class ProgressiveBlurBand(
         val y = if (vertical) sourceStart else 0f
         layer.clip = true
         layer.record(size = buffer) {
-            drawRect(background)
+            if (!preserveBackdrop) drawRect(background)
             scale(sx, sy, pivot = Offset.Zero) { translate(left = -x, top = -y) { drawLayer(source) } }
         }
         layer.renderEffect = shader.effectFor(buffer, sx, sy, band, start - sourceStart, radius, background, softenBoundary)
         layer.alpha = amount
+        layer.blendMode = if (preserveBackdrop) BlendMode.Plus else BlendMode.SrcOver
+        if (preserveBackdrop) {
+            drawRect(
+                shader.edgeMask(start, band),
+                alpha = amount,
+                topLeft = if (vertical) Offset(0f, start) else Offset(start, 0f),
+                size = if (vertical) Size(size.width, band) else Size(band, size.height),
+                blendMode = BlendMode.DstOut,
+            )
+        }
         clipRect(
             left = if (vertical) 0f else start,
             top = if (vertical) start else 0f,
@@ -172,7 +195,29 @@ private class ProgressiveBlurBand(
 }
 
 @RequiresApi(33)
-private class VariableGaussian(private val vertical: Boolean, private val leading: Boolean) {
+private class VariableGaussian(
+    private val vertical: Boolean,
+    private val leading: Boolean,
+    private val preserveBackdrop: Boolean,
+) {
+    private val mask = if (preserveBackdrop) RuntimeShader("""
+        uniform float start;
+        uniform float band;
+        half4 main(float2 p) {
+            float position = ${if (vertical) "p.y" else "p.x"} - start;
+            float distance = ${if (leading) "band - position" else "position"};
+            return half4(0.0, 0.0, 0.0, smoothstep(0.0, 0.28, distance / max(1.0, band)));
+        }
+    """.trimIndent()) else null
+
+    private val maskBrush = mask?.let(::ShaderBrush)
+
+    fun edgeMask(start: Float, band: Float): ShaderBrush {
+        checkNotNull(mask).setFloatUniform("start", start)
+        mask.setFloatUniform("band", band)
+        return checkNotNull(maskBrush)
+    }
+
     private val shaders = createShaders()
     private var effect: RenderEffect? = null
     private var lastBuffer = IntSize.Zero
@@ -233,7 +278,7 @@ private class VariableGaussian(private val vertical: Boolean, private val leadin
                 float2 maxB = float2(bufW - 0.5, bufH - 0.5);
                 if (step < 0.015) {
                     half4 c = content.eval(clamp(p, minB, maxB));
-                    return half4(c.rgb * edgeAlpha, edgeAlpha);
+                    return RESULT(c);
                 }
                 float2 d1 = AXIS * step;
                 half4 colour = content.eval(clamp(p, minB, maxB)) * 0.089133;
@@ -251,14 +296,18 @@ private class VariableGaussian(private val vertical: Boolean, private val leadin
                 colour += (content.eval(clamp(p + d1 * 12.0, minB, maxB)) + content.eval(clamp(p - d1 * 12.0, minB, maxB))) * 0.002546;
                 float distanceFromEdge = atTop > 0.5 ? POSITION - bandOrigin : band - (POSITION - bandOrigin);
                 float boundaryMix = boundaryFade > 0.0 ? smoothstep(0.0, boundaryFade, distanceFromEdge) : 1.0;
-                half3 rgb = mix(background.rgb, colour.rgb, boundaryMix);
-                return half4(rgb * edgeAlpha, edgeAlpha);
+                return RESULT(mix(BACKDROP, colour, boundaryMix));
             }
         """
-        val orientedSource = source.replace("POSITION", if (vertical) "p.y" else "p.x")
+        val orientedSource = source
+            .replace("POSITION", if (vertical) "p.y" else "p.x")
+            .replace("BACKDROP", if (preserveBackdrop) "half4(0.0)" else "background")
+            .replace("RESULT(", "applyOpacity(edgeAlpha, ")
+        val opacity = if (preserveBackdrop) "return c * alpha;" else "return half4(c.rgb * alpha, alpha);"
+        val shaderSource = "half4 applyOpacity(float alpha, half4 c) { $opacity }\n$orientedSource"
         return listOf(
-            RuntimeShader(orientedSource.replace("AXIS", "float2(1.0, 0.0)").replace("EDGE_ALPHA", "1.0")),
-            RuntimeShader(orientedSource.replace("AXIS", "float2(0.0, 1.0)")
+            RuntimeShader(shaderSource.replace("AXIS", "float2(1.0, 0.0)").replace("EDGE_ALPHA", "1.0")),
+            RuntimeShader(shaderSource.replace("AXIS", "float2(0.0, 1.0)")
                 .replace("EDGE_ALPHA", "smoothstep(0.0, 0.28, t)")),
         )
     }

@@ -13,10 +13,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.expressiveclock.alarm.AlarmScheduler
 import app.expressiveclock.alarm.Notifications
+import app.expressiveclock.alarm.StopwatchActions
 import app.expressiveclock.alarm.TimerScheduler
 import app.expressiveclock.core.Alarm
 import app.expressiveclock.core.ClockTimer
-import app.expressiveclock.core.Lap
 import app.expressiveclock.core.Stopwatch
 import app.expressiveclock.core.TimerState
 import app.expressiveclock.core.WorldCity
@@ -92,20 +92,20 @@ class ClockViewModel(app: Application) : AndroidViewModel(app) {
     private val store = ClockStore(app)
     private val ctx get() = getApplication<Application>()
 
-    private val initialSettings: ClockSettings = runBlocking {
-        store.settingsNow()
-    }
+    // Settings already await the initial DataStore read. Seed the stopwatch from that
+    // same snapshot so a restored running session renders its running controls immediately.
+    private val initialState = runBlocking { store.startupState() }
 
     val settings: StateFlow<ClockSettings> =
-        store.settings.stateIn(viewModelScope, SharingStarted.Eagerly, initialSettings)
+        store.settings.stateIn(viewModelScope, SharingStarted.Eagerly, initialState.first)
     val alarms: StateFlow<List<Alarm>> =
         store.alarms.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val cities: StateFlow<List<WorldCity>> =
         store.cities.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val timer: StateFlow<ClockTimer?> =
         store.timer.stateIn(viewModelScope, SharingStarted.Eagerly, null)
-    private val _stopwatch = MutableStateFlow(Stopwatch())
-    val stopwatch: StateFlow<Stopwatch> = _stopwatch.asStateFlow()
+    val stopwatch: StateFlow<Stopwatch> =
+        store.stopwatch.stateIn(viewModelScope, SharingStarted.Eagerly, initialState.second)
 
     private val _isSettingsLoaded = MutableStateFlow(false)
     val isSettingsLoaded: StateFlow<Boolean> = _isSettingsLoaded.asStateFlow()
@@ -116,11 +116,6 @@ class ClockViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             store.settings.collect {
                 _isSettingsLoaded.value = true
-            }
-        }
-        viewModelScope.launch {
-            store.stopwatch.collect { sw ->
-                _stopwatch.value = sw
             }
         }
         // The first run has never scheduled anything, and a reinstall wipes AlarmManager. Doing it
@@ -310,42 +305,18 @@ class ClockViewModel(app: Application) : AndroidViewModel(app) {
 
     /* ── Stopwatch ──────────────────────────────────────────────────────────────────────────── */
 
-    fun toggleStopwatch() {
-        val sw = _stopwatch.value
+    fun toggleStopwatch(expectedRunning: Boolean) {
         val now = SystemClock.elapsedRealtime()
-        val next = if (sw.running) {
-            sw.copy(running = false, accumulated = sw.elapsed(now))
-        } else {
-            sw.copy(running = true, startedAtElapsed = now)
-        }
-        _stopwatch.value = next
-        viewModelScope.launch {
-            store.putStopwatch(next)
-            Notifications.showStopwatch(ctx, next)
-        }
+        viewModelScope.launch { StopwatchActions.toggle(ctx, store, now, expectedRunning) }
     }
 
     fun lap() {
-        val sw = _stopwatch.value
-        if (!sw.running) return
-        val total = sw.elapsed(SystemClock.elapsedRealtime())
-        val previous = sw.laps.firstOrNull()?.total ?: Duration.ZERO
-        // Newest first: the list is read from the top and the freshest lap is the one you took.
-        val next = sw.copy(laps = listOf(Lap(sw.laps.size + 1, total.minus(previous), total)) + sw.laps)
-        _stopwatch.value = next
-        viewModelScope.launch {
-            store.putStopwatch(next)
-            Notifications.showStopwatch(ctx, next)
-        }
+        val now = SystemClock.elapsedRealtime()
+        viewModelScope.launch { StopwatchActions.lap(ctx, store, now) }
     }
 
     fun resetStopwatch() {
-        val next = Stopwatch()
-        _stopwatch.value = next
-        viewModelScope.launch {
-            store.putStopwatch(next)
-            Notifications.hideStopwatch(ctx)
-        }
+        viewModelScope.launch { StopwatchActions.reset(ctx, store) }
     }
 
     /** Seeds the first-time alarm picker with a sensible tomorrow-morning one-shot. */
