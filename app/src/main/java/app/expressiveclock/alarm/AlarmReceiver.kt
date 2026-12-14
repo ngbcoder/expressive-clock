@@ -29,7 +29,11 @@ class AlarmReceiver : BroadcastReceiver() {
                 when (intent.action) {
                     ACTION_FIRE -> fire(app, intent.getLongExtra(EXTRA_ID, -1L), intent.getLongExtra(UpcomingAlarm.AT, 0))
                     UpcomingAlarm.SHOW, UpcomingAlarm.SKIP -> UpcomingAlarm.receive(app, intent)
-                    ACTION_TIMER_EXPIRED -> TimerScheduler.expire(app, ClockStore(app))
+                    ACTION_TIMER_EXPIRED -> TimerScheduler.expire(
+                        app,
+                        ClockStore(app),
+                        intent.getLongExtra(EXTRA_ID, -1L),
+                    )
                 }
             } finally {
                 pending.finish()

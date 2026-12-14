@@ -108,12 +108,22 @@ object Notifications {
                 .setShowWhen(false)
                 .setContentText("Paused · ${timer.pausedRemaining.clockFormat()}")
         }
-        postActivity(context, ID_TIMER, b, running)
+        postActivity(context, timerNotificationId(timer.id), b, running)
     }
 
-    fun hideTimer(context: Context) {
+    fun hideTimer(context: Context, timerId: Long) {
+        NotificationManagerCompat.from(context).apply {
+            hideLegacyTimer(context)
+            cancel(timerNotificationId(timerId))
+        }
+    }
+
+    internal fun hideLegacyTimer(context: Context) {
         NotificationManagerCompat.from(context).cancel(ID_TIMER)
     }
+
+    private fun timerNotificationId(timerId: Long): Int =
+        1_000_000 + Math.floorMod(timerId, Int.MAX_VALUE - 1_000_000L).toInt()
 
     /* ── Stopwatch ──────────────────────────────────────────────────────────────────────────── */
 

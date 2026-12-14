@@ -66,7 +66,7 @@ class AlarmService : Service() {
         Notifications.ensureChannels(this)
         when (intent?.action) {
             ACTION_START -> startRinging(intent.getLongExtra(AlarmReceiver.EXTRA_ID, -1L), intent.getLongExtra(UpcomingAlarm.AT, 0), startId)
-            ACTION_START_TIMER -> startTimerChime(startId)
+            ACTION_START_TIMER -> startTimerChime(intent.getLongExtra(AlarmReceiver.EXTRA_ID, -1L), startId)
             else -> stopSelf(startId)
         }
         // Not sticky: a restarted ringer with no intent has no idea which alarm it is, and an
@@ -93,29 +93,29 @@ class AlarmService : Service() {
         }
     }
 
-    private fun startTimerChime(startId: Int) {
+    private fun startTimerChime(id: Long, startId: Int) {
         scope.launch {
             starts.withLock {
                 val store = ClockStore(this@AlarmService)
-                val timer = store.timerNow()
+                val timer = store.timersNow().firstOrNull { it.id == id }
                 if (timer == null || timer.state != app.expressiveclock.core.TimerState.FINISHED) {
                     if (current?.owner !== this@AlarmService) stopSelf(startId)
                     return@launch
                 }
                 val settings = store.settingsNow()
                 ring(null, timerNotification(this@AlarmService, timer.id), settings.timers.soundUri,
-                    settings.timers.vibrate, TIMER_PATTERN, settings.alarms.silenceAfterMinutes)
+                    settings.timers.vibrate, TIMER_PATTERN, settings.alarms.silenceAfterMinutes, timerId = timer.id)
             }
         }
     }
 
     private fun ring(token: String?, notification: android.app.Notification, uri: String?, shouldVibrate: Boolean,
-                     pattern: LongArray, silenceMinutes: Int, rampSeconds: Int = 0) {
+                     pattern: LongArray, silenceMinutes: Int, rampSeconds: Int = 0, timerId: Long? = null) {
         silenceJob?.cancel()
         sound.stop()
         vibrator?.cancel()
         foreground(notification)
-        current = ActiveRinger(this, token)
+        current = ActiveRinger(this, token, timerId)
         activeAlarmToken.value = token
         if (uri != SILENT) sound.play(uri, rampSeconds)
         if (shouldVibrate) vibrate(pattern)
@@ -175,7 +175,7 @@ class AlarmService : Service() {
         private val ALARM_PATTERN = longArrayOf(0, 500, 500)
         private val TIMER_PATTERN = longArrayOf(0, 300, 200, 300, 900)
 
-        private data class ActiveRinger(val owner: AlarmService, val token: String?)
+        private data class ActiveRinger(val owner: AlarmService, val token: String?, val timerId: Long?)
         private var current: ActiveRinger? = null
         private val activeAlarmToken = MutableStateFlow<String?>(null)
         internal val ringingAlarm = activeAlarmToken.asStateFlow()
@@ -190,8 +190,8 @@ class AlarmService : Service() {
             return true
         }
 
-        internal fun finishTimer() {
-            current?.takeIf { it.token == null }?.let(::finish)
+        internal fun finishTimer(timerId: Long) {
+            current?.takeIf { it.timerId == timerId }?.let(::finish)
         }
 
         private fun finish(ringing: ActiveRinger) {

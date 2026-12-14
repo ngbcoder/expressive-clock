@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
+import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
 import app.expressiveclock.core.ClockTimer
 import app.expressiveclock.core.TimerState
@@ -13,14 +14,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * Keeps the timer's expiry alarm and its ongoing notification in step with the stored timer.
+ * Keeps each timer's expiry alarm and notification in step with its persisted state.
  *
- * There is one entry point, [sync], and that is deliberate. Start, pause, resume, adding time and
- * cancel all reduce to "the timer is now *this*, make the world match", and giving each of them
- * its own method is how you end up with a paused timer that still has a live alarm behind it.
- *
- * The alarm is `ELAPSED_REALTIME_WAKEUP` because the timer is measured in elapsed time: a user who
- * changes the clock, or crosses a DST boundary, has not shortened their pasta timer.
+ * Alarms use elapsed time because changing the wall clock must not shorten a countdown.
  */
 object TimerScheduler {
 
@@ -28,8 +24,7 @@ object TimerScheduler {
 
     internal suspend fun start(context: Context, store: ClockStore, timer: ClockTimer) {
         changes.withLock {
-            AlarmService.finishTimer()
-            store.putTimer(timer)
+            store.updateTimers { it + timer }
             sync(context, timer)
         }
     }
@@ -41,30 +36,31 @@ object TimerScheduler {
         expectedState: TimerState? = null,
     ) {
         changes.withLock {
-            val timer = store.timerNow()?.takeIf { expectedId == -1L || it.id == expectedId } ?: return
-            if (expectedState != null && timer.state != expectedState) return
+            val current = store.timersNow().selectTimer(expectedId) ?: return
+            if (expectedState != null && current.state != expectedState) return
             val now = SystemClock.elapsedRealtime()
-            val next = when (timer.state) {
+            val next = when (current.state) {
                 TimerState.RUNNING -> {
-                    val remaining = timer.remaining(now)
+                    val remaining = current.remaining(now)
                     if (remaining.isZero) return
-                    timer.copy(state = TimerState.PAUSED, pausedRemaining = remaining)
+                    current.copy(state = TimerState.PAUSED, pausedRemaining = remaining)
                 }
-                TimerState.PAUSED -> timer.copy(state = TimerState.RUNNING,
-                    deadlineElapsedMillis = now + timer.pausedRemaining.toMillis())
+                TimerState.PAUSED -> current.copy(state = TimerState.RUNNING,
+                    deadlineElapsedMillis = now + current.pausedRemaining.toMillis())
                 else -> return
             }
-            store.putTimer(next)
+            store.updateTimers { timers -> timers.map { if (it.id == current.id) next else it } }
             sync(context, next)
         }
     }
 
     internal suspend fun cancel(context: Context, store: ClockStore, expectedId: Long = -1L) {
         changes.withLock {
-            if (expectedId != -1L && store.timerNow()?.id != expectedId) return
-            AlarmService.finishTimer()
-            store.putTimer(null)
-            sync(context, null)
+            val current = store.timersNow().selectTimer(expectedId) ?: return
+            store.updateTimers { timers -> timers.filterNot { it.id == current.id } }
+            AlarmService.finishTimer(current.id)
+            cancelSchedule(context, current.id)
+            Notifications.hideTimer(context, current.id)
         }
     }
 
@@ -75,25 +71,29 @@ object TimerScheduler {
         expectedId: Long = -1L,
     ) {
         changes.withLock {
-            val current = store.timerNow() ?: return
-            if (expectedId != -1L && (current.id != expectedId || current.state == TimerState.FINISHED)) return
-            val timer = store.addTimerIncrement(background) ?: return
+            val current = store.timersNow().selectTimer(expectedId) ?: return
+            if (current.state == TimerState.FINISHED) return
+            val timer = store.addTimerIncrement(current.id, background) ?: return
             sync(context, timer)
         }
     }
 
-    internal suspend fun expire(context: Context, store: ClockStore) {
+    internal suspend fun expire(context: Context, store: ClockStore, id: Long) {
         changes.withLock {
-            val timer = store.timerNow() ?: return
+            val timer = store.timersNow().firstOrNull { it.id == id } ?: return
             if (timer.state != TimerState.RUNNING) return
             if (!timer.remaining(SystemClock.elapsedRealtime()).isZero) {
                 sync(context, timer)
                 return
             }
-            store.putTimer(timer.copy(state = TimerState.FINISHED))
-            Notifications.hideTimer(context)
-            androidx.core.content.ContextCompat.startForegroundService(
-                context, Intent(context, AlarmService::class.java).setAction(AlarmService.ACTION_START_TIMER),
+            val finished = timer.copy(state = TimerState.FINISHED)
+            store.updateTimers { timers -> timers.map { if (it.id == id) finished else it } }
+            Notifications.hideTimer(context, id)
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, AlarmService::class.java)
+                    .setAction(AlarmService.ACTION_START_TIMER)
+                    .putExtra(AlarmReceiver.EXTRA_ID, id),
             )
         }
     }
@@ -101,43 +101,37 @@ object TimerScheduler {
     internal suspend fun refreshIncrementLabel(context: Context, store: ClockStore) {
         changes.withLock {
             val increment = store.settingsNow().timers.backgroundIncrementSeconds
-            val timer = store.timerNow()?.takeIf { it.state != TimerState.FINISHED } ?: return
-            Notifications.showTimer(context, timer, increment)
+            store.timersNow().filter { it.state != TimerState.FINISHED }
+                .forEach { Notifications.showTimer(context, it, increment) }
         }
     }
 
-    suspend fun sync(
-        context: Context,
-        timer: ClockTimer?,
-    ) {
-        val increment = timer?.let { ClockStore(context).settingsNow().timers.backgroundIncrementSeconds }
+    internal fun clearLegacySchedule(context: Context) {
         val am = context.getSystemService<AlarmManager>() ?: return
-        val pi = expiryIntent(context)
+        val legacy = PendingIntent.getBroadcast(
+            context,
+            900,
+            Intent(context, AlarmReceiver::class.java).setAction(AlarmReceiver.ACTION_TIMER_EXPIRED),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        am.cancel(legacy)
+        legacy.cancel()
+        Notifications.hideLegacyTimer(context)
+    }
+
+    suspend fun sync(context: Context, timer: ClockTimer) {
+        val am = context.getSystemService<AlarmManager>() ?: return
+        val pi = expiryIntent(context, timer.id)
         am.cancel(pi)
 
-        if (timer == null || timer.state == TimerState.FINISHED) {
-            Notifications.hideTimer(context)
+        if (timer.state == TimerState.FINISHED) {
+            Notifications.hideTimer(context, timer.id)
             return
         }
         if (timer.state == TimerState.RUNNING) {
             val at = timer.deadlineElapsedMillis
             if (at > SystemClock.elapsedRealtime()) {
-                // `setAlarmClock`, not `setExactAndAllowWhileIdle`.
-                //
-                // The latter is the obvious choice and it is wrong: it is **quota-limited to one
-                // firing per app per ~9 minutes**, and that was caught on device. A 15-second
-                // timer started about a minute after the previous one expired never went off at
-                // all, silently. Two short timers in a row is not an edge case for a kitchen
-                // timer, it is the normal way one gets used.
-                //
-                // `setAlarmClock` carries no quota. The cost is the status-bar alarm glyph, which
-                // is a fair description of what is pending anyway, and the trade is not close: a
-                // timer that is occasionally silent is not a timer.
-                //
-                // It wants a wall-clock instant, while the deadline is deliberately elapsed-time,
-                // so that changing the clock cannot shorten a countdown. Converting here keeps that
-                // property: the *stored* timer stays immune, and only the scheduling handoff is in
-                // wall time, over a window too short for a clock change to matter.
+                // setAlarmClock is not quota-limited like setExactAndAllowWhileIdle.
                 val inMillis = at - SystemClock.elapsedRealtime()
                 val show = Notifications.openApp(context, Notifications.TAB_TIMERS)
                 am.setAlarmClock(
@@ -146,13 +140,30 @@ object TimerScheduler {
                 )
             }
         }
-        Notifications.showTimer(context, timer, checkNotNull(increment))
+        val increment = ClockStore(context).settingsNow().timers.backgroundIncrementSeconds
+        Notifications.showTimer(context, timer, increment)
     }
 
-    private fun expiryIntent(context: Context): PendingIntent = PendingIntent.getBroadcast(
+    private fun cancelSchedule(context: Context, id: Long) {
+        val am = context.getSystemService<AlarmManager>() ?: return
+        am.cancel(expiryIntent(context, id))
+    }
+
+    private fun expiryIntent(context: Context, id: Long): PendingIntent = PendingIntent.getBroadcast(
         context,
-        900,
-        Intent(context, AlarmReceiver::class.java).setAction(AlarmReceiver.ACTION_TIMER_EXPIRED),
+        id.toInt(),
+        Intent(context, AlarmReceiver::class.java)
+            .setAction(AlarmReceiver.ACTION_TIMER_EXPIRED)
+            .setData(android.net.Uri.parse("expressiveclock://timer-expired/$id"))
+            .putExtra(AlarmReceiver.EXTRA_ID, id),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
+
+    private fun List<ClockTimer>.selectTimer(id: Long): ClockTimer? =
+        if (id == -1L) {
+            firstOrNull { it.state == TimerState.RUNNING }
+                ?: firstOrNull { it.state == TimerState.PAUSED }
+                ?: firstOrNull()
+        }
+        else firstOrNull { it.id == id }
 }

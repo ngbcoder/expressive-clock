@@ -29,6 +29,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -120,7 +121,7 @@ import kotlin.math.sin
 
 @Composable
 fun TimersScreen(
-    timer: ClockTimer?,
+    timers: List<ClockTimer>,
     draft: Duration,
     nowElapsedMillis: Long,
     presets: List<Int> = DEFAULT_TIMER_PRESETS,
@@ -131,14 +132,17 @@ fun TimersScreen(
     onPreset: (Int) -> Unit,
     onEditPreset: (Int, Int) -> Unit,
     onStart: () -> Unit,
-    onPauseResume: () -> Unit,
-    onExtend: () -> Unit,
-    onCancel: () -> Unit,
+    onPauseResume: (Long) -> Unit,
+    onExtend: (Long) -> Unit,
+    onCancel: (Long) -> Unit,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
 ) {
     val incrementLabel = formatTimerIncrement(incrementSeconds)
-    val active = timer != null
+    var selectedTimerId by remember { mutableStateOf<Long?>(null) }
+    var creatingTimer by remember { mutableStateOf(false) }
+    val timer = timers.firstOrNull { it.id == selectedTimerId } ?: timers.lastOrNull()
+    val active = timer != null && !creatingTimer
     val remaining = timer?.remaining(nowElapsedMillis) ?: Duration.ZERO
     val isFinished = timer?.state == TimerState.FINISHED || (timer?.state == TimerState.RUNNING && remaining.isZero)
     val running = timer?.state == TimerState.RUNNING && !isFinished
@@ -152,21 +156,39 @@ fun TimersScreen(
             (timer.state != TimerState.RUNNING ||
                 !timer.remaining(android.os.SystemClock.elapsedRealtime()).isZero)) {
             togglePending = true
-            onPauseResume()
+            onPauseResume(timer.id)
         }
     }
+    val addTimer = { creatingTimer = true }
+    val startTimer = {
+        onStart()
+        selectedTimerId = null
+        creatingTimer = false
+    }
+    val startPreset = { seconds: Int ->
+        onPreset(seconds)
+        selectedTimerId = null
+        creatingTimer = false
+    }
+    val extendTimer: () -> Unit = { timer?.let { onExtend(it.id) } }
+    val cancelTimer: () -> Unit = { timer?.let { onCancel(it.id) } }
     val windowSizeInfo = LocalAppWindowSizeInfo.current
     val bodyScroll = rememberScrollState()
 
     if (windowSizeInfo.isExpanded) {
-        Box(
-            modifier = modifier
-                .fillMaxSize()
-                .padding(contentPadding),
-            contentAlignment = Alignment.Center,
+        Column(
+            modifier = modifier.fillMaxSize().padding(contentPadding),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            TimerSwitcher(
+                timers = timers,
+                selectedTimerId = timer?.id.takeIf { active },
+                nowElapsedMillis = nowElapsedMillis,
+                onSelect = { selectedTimerId = it; creatingTimer = false },
+                onAdd = addTimer,
+            )
             AnimatedContent(
-                modifier = Modifier.graphicsLayer { clip = false },
+                modifier = Modifier.fillMaxWidth().weight(1f).graphicsLayer { clip = false },
                 targetState = active,
                 transitionSpec = {
                     if (targetState) {
@@ -204,8 +226,8 @@ fun TimersScreen(
                         isFinished = isFinished,
                         onPauseResume = pauseResume,
                         incrementLabel = incrementLabel,
-                        onExtend = onExtend,
-                        onCancel = onCancel,
+                        onExtend = extendTimer,
+                        onCancel = cancelTimer,
                         dialScale = dialScale.value,
                         dialEnabled = dialEnabled,
                     )
@@ -216,9 +238,9 @@ fun TimersScreen(
                         onDigit = onDigit,
                         onBackspace = onBackspace,
                         onResetDraft = onResetDraft,
-                        onPreset = onPreset,
+                        onPreset = startPreset,
                         onEditPreset = onEditPreset,
-                        onStart = onStart,
+                        onStart = startTimer,
                     )
                 }
             }
@@ -243,6 +265,13 @@ fun TimersScreen(
             modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            TimerSwitcher(
+                timers = timers,
+                selectedTimerId = timer?.id.takeIf { active },
+                nowElapsedMillis = nowElapsedMillis,
+                onSelect = { selectedTimerId = it; creatingTimer = false },
+                onAdd = addTimer,
+            )
             BoxWithConstraints(
                 Modifier.fillMaxWidth().weight(1f),
                 contentAlignment = Alignment.TopCenter,
@@ -302,7 +331,7 @@ fun TimersScreen(
                             onDigit = onDigit,
                             onBackspace = onBackspace,
                             onResetDraft = onResetDraft,
-                            onPreset = onPreset,
+                            onPreset = startPreset,
                             onEditPreset = onEditPreset,
                         )
                     }
@@ -314,14 +343,90 @@ fun TimersScreen(
                 hasTimer = active,
                 running = running,
                 isFinished = isFinished,
-                onStart = onStart,
+                onStart = startTimer,
                 onPauseResume = pauseResume,
                 incrementLabel = incrementLabel,
-                onExtend = onExtend,
-                onCancel = onCancel,
+                onExtend = extendTimer,
+                onCancel = cancelTimer,
             )
             Spacer(Modifier.height(10.dp))
         }
+        }
+    }
+}
+
+@Composable
+private fun TimerSwitcher(
+    timers: List<ClockTimer>,
+    selectedTimerId: Long?,
+    nowElapsedMillis: Long,
+    onSelect: (Long) -> Unit,
+    onAdd: () -> Unit,
+) {
+    if (timers.isEmpty()) return
+
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            timers.forEachIndexed { index, timer ->
+                val selected = timer.id == selectedTimerId
+                val shape = RoundedCornerShape(18.dp)
+                Box(
+                    modifier = Modifier
+                        .width(116.dp)
+                        .height(50.dp)
+                        .luminousElasticClickable(shape = shape, onClick = { onSelect(timer.id) })
+                        .clip(shape)
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceContainerLow,
+                        )
+                        .border(
+                            1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = .45f)
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f),
+                            shape,
+                        )
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            "Timer ${index + 1}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                        Text(
+                            if (timer.state == TimerState.FINISHED) "Time's up"
+                            else timer.remaining(nowElapsedMillis).clockFormat(withHours = true),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                            else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        val addShape = CircleShape
+        Box(
+            modifier = Modifier
+                .size(50.dp)
+                .luminousElasticClickable(shape = addShape, onClick = onAdd)
+                .clip(addShape)
+                .background(MaterialTheme.colorScheme.secondaryContainer)
+                .clearAndSetSemantics { contentDescription = "Add timer" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.Add, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
         }
     }
 }

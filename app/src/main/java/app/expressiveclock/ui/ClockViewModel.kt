@@ -102,6 +102,8 @@ class ClockViewModel(app: Application) : AndroidViewModel(app) {
         store.alarms.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val cities: StateFlow<List<WorldCity>> =
         store.cities.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val timers: StateFlow<List<ClockTimer>> =
+        store.timers.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val timer: StateFlow<ClockTimer?> =
         store.timer.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val stopwatch: StateFlow<Stopwatch> =
@@ -291,16 +293,16 @@ class ClockViewModel(app: Application) : AndroidViewModel(app) {
         TimerScheduler.start(ctx, store, t)
     }
 
-    fun pauseOrResumeTimer() = viewModelScope.launch {
-        TimerScheduler.toggle(ctx, store)
+    fun pauseOrResumeTimer(id: Long) = viewModelScope.launch {
+        TimerScheduler.toggle(ctx, store, id)
     }
 
-    fun extendTimer() = viewModelScope.launch {
-        TimerScheduler.addIncrement(ctx, store, background = false)
+    fun extendTimer(id: Long) = viewModelScope.launch {
+        TimerScheduler.addIncrement(ctx, store, background = false, expectedId = id)
     }
 
-    fun cancelTimer() = viewModelScope.launch {
-        TimerScheduler.cancel(ctx, store)
+    fun cancelTimer(id: Long) = viewModelScope.launch {
+        TimerScheduler.cancel(ctx, store, id)
     }
 
     /* ── Stopwatch ──────────────────────────────────────────────────────────────────────────── */

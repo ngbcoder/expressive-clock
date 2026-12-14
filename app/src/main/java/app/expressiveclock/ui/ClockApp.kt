@@ -453,11 +453,11 @@ fun ClockApp(startTab: String? = null, startRequestId: Long = 0L, vm: ClockViewM
                     Tab.WORLD -> Unit // Routed to the clock content branch above.
 
                     Tab.TIMERS -> {
-                        val timer by vm.timer.collectAsStateWithLifecycle()
-                        // Only tick while a timer exists; the setting screen has nothing moving.
-                        val now by rememberElapsedTicker(active = timer != null)
+                        val timers by vm.timers.collectAsStateWithLifecycle()
+                        // Only tick while at least one timer is running.
+                        val now by rememberElapsedTicker(active = timers.any { it.state == app.expressiveclock.core.TimerState.RUNNING })
                         TimersScreen(
-                            timer = timer,
+                            timers = timers,
                             draft = vm.draftDuration,
                             nowElapsedMillis = now,
                             presets = settings.timers.presets,
@@ -476,9 +476,9 @@ fun ClockApp(startTab: String? = null, startRequestId: Long = 0L, vm: ClockViewM
                                 }
                             },
                             onStart = { vm.startTimer() },
-                            onPauseResume = { vm.pauseOrResumeTimer() },
-                            onExtend = { vm.extendTimer() },
-                            onCancel = { vm.cancelTimer() },
+                            onPauseResume = { id -> vm.pauseOrResumeTimer(id) },
+                            onExtend = { id -> vm.extendTimer(id) },
+                            onCancel = { id -> vm.cancelTimer(id) },
                             contentPadding = edgeToEdge,
                         )
                     }

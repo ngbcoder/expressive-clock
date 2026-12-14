@@ -44,9 +44,9 @@ class BootReceiver : BroadcastReceiver() {
         val store = ClockStore(context)
         Notifications.ensureChannels(context)
         AlarmScheduler.scheduleAll(context, store.alarmsNow())
-        // A reboot resets elapsedRealtime, so any stored deadline is meaningless. Rebuild the
-        // timer's notification from what survived and let the store's own clamp decide.
-        store.timerNow()?.let { TimerScheduler.sync(context, it) }
+        TimerScheduler.clearLegacySchedule(context)
+        // Restore each timer independently so all expiry alarms are re-armed.
+        store.timersNow().forEach { TimerScheduler.sync(context, it) }
         android.util.Log.i("ClockRestore", "Restored persisted schedules after ${android.os.SystemClock.elapsedRealtime()}ms uptime")
     }
 

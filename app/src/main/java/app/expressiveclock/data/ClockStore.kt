@@ -68,7 +68,15 @@ class ClockStore(private val context: Context) {
     val cities: Flow<List<WorldCity>> = preferences.map { p ->
         p[KEY_CITIES]?.let(::parseCities) ?: SEED_CITIES
     }
-    val timer: Flow<ClockTimer?> = preferences.map { p -> p[KEY_TIMER]?.let(::parseTimer) }
+    val timers: Flow<List<ClockTimer>> = preferences.map { p ->
+        p[KEY_TIMERS]?.let(::parseTimers)
+            ?: p[KEY_TIMER]?.let(::parseTimer)?.let(::listOf).orEmpty()
+    }
+    val timer: Flow<ClockTimer?> = timers.map { list ->
+        list.firstOrNull { it.state == TimerState.RUNNING }
+            ?: list.firstOrNull { it.state == TimerState.PAUSED }
+            ?: list.firstOrNull()
+    }
     val stopwatch: Flow<Stopwatch> = preferences.map { it.toStopwatch() }
 
     internal suspend fun startupState(): Pair<ClockSettings, Stopwatch> {
@@ -83,6 +91,7 @@ class ClockStore(private val context: Context) {
     suspend fun settingsNow(): ClockSettings = settings.first()
     suspend fun alarmsNow(): List<Alarm> = alarms.first()
     suspend fun timerNow(): ClockTimer? = timer.first()
+    suspend fun timersNow(): List<ClockTimer> = timers.first()
     internal suspend fun stopwatchNow(): Stopwatch = stopwatch.first()
 
     suspend fun putAlarms(list: List<Alarm>) {
@@ -109,19 +118,39 @@ class ClockStore(private val context: Context) {
         }
     }
 
-    suspend fun putTimer(t: ClockTimer?) {
-        context.unlockedPrefs().edit { p -> if (t == null) p.remove(KEY_TIMER) else p[KEY_TIMER] = encodeTimer(t) }
+    suspend fun putTimers(timers: List<ClockTimer>) {
+        context.unlockedPrefs().edit { p ->
+            p[KEY_TIMERS] = encodeTimers(timers)
+            p.remove(KEY_TIMER)
+        }
     }
 
-    internal suspend fun addTimerIncrement(background: Boolean): ClockTimer? {
-        val updated = context.unlockedPrefs().edit { preferences ->
-            val timer = preferences[KEY_TIMER]?.let(::parseTimer) ?: return@edit
+    internal suspend fun updateTimers(transform: (List<ClockTimer>) -> List<ClockTimer>): List<ClockTimer> {
+        var result = emptyList<ClockTimer>()
+        context.unlockedPrefs().edit { p ->
+            val current = p[KEY_TIMERS]?.let(::parseTimers)
+                ?: p[KEY_TIMER]?.let(::parseTimer)?.let(::listOf).orEmpty()
+            result = transform(current)
+            p[KEY_TIMERS] = encodeTimers(result)
+            p.remove(KEY_TIMER)
+        }
+        return result
+    }
+
+    internal suspend fun addTimerIncrement(id: Long, background: Boolean): ClockTimer? {
+        var updatedTimer: ClockTimer? = null
+        context.unlockedPrefs().edit { preferences ->
+            val timers = preferences[KEY_TIMERS]?.let(::parseTimers)
+                ?: preferences[KEY_TIMER]?.let(::parseTimer)?.let(::listOf).orEmpty()
+            val timer = timers.firstOrNull { it.id == id } ?: return@edit
             val seconds = if (background) preferences.backgroundTimerIncrementSeconds()
                 else preferences.timerIncrementSeconds()
             val next = timer.withAddedSeconds(seconds.toLong())
-            preferences[KEY_TIMER] = encodeTimer(next)
+            updatedTimer = next
+            preferences[KEY_TIMERS] = encodeTimers(timers.map { if (it.id == id) next else it })
+            preferences.remove(KEY_TIMER)
         }
-        return updated[KEY_TIMER]?.let(::parseTimer)
+        return updatedTimer
     }
 
     suspend fun putStopwatch(s: Stopwatch) {
@@ -203,6 +232,7 @@ class ClockStore(private val context: Context) {
         val KEY_ALARMS = stringPreferencesKey("alarms")
         val KEY_CITIES = stringPreferencesKey("cities")
         val KEY_TIMER = stringPreferencesKey("timer")
+        val KEY_TIMERS = stringPreferencesKey("timers")
         val KEY_STOPWATCH = stringPreferencesKey("stopwatch")
         val KEY_NEXT_ID = longPreferencesKey("nextId")
 
@@ -533,7 +563,7 @@ internal fun parseCities(s: String): List<WorldCity> = runCatching {
     }
 }.getOrDefault(emptyList())
 
-private fun encodeTimer(t: ClockTimer) = JSONObject()
+internal fun encodeTimer(t: ClockTimer) = JSONObject()
     .put("id", t.id)
     .put("label", t.label)
     .put("total", t.total.toMillis())
@@ -542,7 +572,15 @@ private fun encodeTimer(t: ClockTimer) = JSONObject()
     .put("paused", t.pausedRemaining.toMillis())
     .toString()
 
-private fun parseTimer(s: String): ClockTimer? = runCatching {
+internal fun encodeTimers(timers: List<ClockTimer>) =
+    JSONArray().apply { timers.forEach { put(JSONObject(encodeTimer(it))) } }.toString()
+
+internal fun parseTimers(s: String): List<ClockTimer> = runCatching {
+    val array = JSONArray(s)
+    (0 until array.length()).mapNotNull { index -> parseTimer(array.getJSONObject(index).toString()) }
+}.getOrDefault(emptyList())
+
+internal fun parseTimer(s: String): ClockTimer? = runCatching {
     val o = JSONObject(s)
     ClockTimer(
         id = o.getLong("id"),
